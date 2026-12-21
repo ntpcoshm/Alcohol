@@ -28,13 +28,15 @@
     .reg-input { width: 100%; padding: 12px; margin-bottom: 20px; border: 2px solid #3498db; border-radius: 8px; font-size: 18px; box-sizing: border-box; text-align: center; background-color: #fff; }
     .btn-submit { display: block; width: 100%; padding: 15px; background: #3498db; color: white; border: none; border-radius: 8px; font-size: 18px; font-weight: bold; cursor: pointer; transition: 0.3s; }
 
+    .btn-refresh-cache { display: block; width: 100%; margin-top: 25px; padding: 10px; background: transparent; color: #7f8c8d; border: 1px dashed #bdc3c7; border-radius: 8px; font-size: 14px; cursor: pointer; }
+
     #loading { color: #666; margin-bottom: 20px; }
     .hidden { display: none !important; }
 
     /* 放大 SweetAlert2 視窗內的字體 */
     .swal2-title { font-size: 28px !important; }
     .swal2-html-container { font-size: 20px !important; }
-    .swal2-confirm { font-size: 20px !important; padding: 12px 24px !important; }
+    .swal2-confirm, .swal2-cancel { font-size: 20px !important; padding: 12px 24px !important; }
   </style>
 </head>
 <body>
@@ -47,7 +49,7 @@
       <h3 style="color: #3498db;">👋 歡迎！請先綁定身分</h3>
       <p style="color: #7f8c8d; font-size: 14px; margin-bottom: 15px;">初次使用系統，請選擇區隊並輸入真實姓名</p>
       
-     <!-- 👇 新增：區隊下拉式選單 (已補齊新北市28區) -->
+      <!-- 區隊下拉式選單 (已補齊新北市28區) -->
       <select id="regDeptInput" class="reg-input">
         <option value="">請選擇所屬區隊...</option>
         <option value="板橋區">板橋區</option>
@@ -87,7 +89,6 @@
 
     <!-- 測量主要畫面 -->
     <div id="mainUI" class="hidden">
-      <!-- 👇 顯示區塊升級：會同時顯示區隊與姓名 -->
       <div id="driverName">姓名載入中...</div>
       
       <div id="buttonGroup">
@@ -101,19 +102,58 @@
         <button id="btnSubmitAbnormal" class="btn-fail" onclick="submitAbnormal()">⚠️ 確認送出異常紀錄</button>
         <button class="btn-cancel" onclick="cancelAbnormal()">🔙 返回上一步</button>
       </div>
+
+      <!-- 手動清除快取按鈕 -->
+      <button type="button" class="btn-refresh-cache" onclick="clearAlc28LocalCache()">
+        🔄 區隊或姓名有誤？點此重新同步資料
+      </button>
     </div>
   </div>
 
   <script>
-    // ⚠️ 請換成您剛剛在「局本部總表」發布的最新 GAS 網址
     const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzdorWD7vrFtAQSClTwIifv9_RkBkPlSdLG3Plv9PhGKFTw80nt_RHHkrjqJE2w0sCS/exec"; 
-    // ⚠️ 您的 LINE LIFF ID
     const LIFF_ID = "2012500827-Sb04U2oi"; 
     
     let currentUserId = "";
     let currentLineName = "";
-    let currentDept = "";     // 新增：紀錄當前區隊
+    let currentDept = "";
     let currentRealName = "";
+
+    // ==========================================
+    // 28 區酒測系統專用 localStorage 快取工具（不與其他表單衝突）
+    // ==========================================
+    function getCachedAlc28User(uid) {
+      try {
+        const raw = localStorage.getItem("ALC_28_USER_" + uid);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) { return null; }
+    }
+
+    function setCachedAlc28User(uid, dept, name) {
+      try {
+        localStorage.setItem("ALC_28_USER_" + uid, JSON.stringify({ dept: dept, name: name }));
+      } catch (e) {}
+    }
+
+    window.clearAlc28LocalCache = function() {
+      Swal.fire({
+        title: '重新同步身分？',
+        text: '系統將清除手機暫存的區隊與姓名，並重新向總機確認。',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonColor: '#3498db',
+        cancelButtonColor: '#95a5a6',
+        confirmButtonText: '確定同步',
+        cancelButtonText: '取消'
+      }).then((result) => {
+        if (result.isConfirmed) {
+          if (currentUserId) {
+            localStorage.removeItem("ALC_28_USER_" + currentUserId);
+          }
+          location.reload();
+        }
+      });
+    };
 
     window.onload = function() {
       liff.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
@@ -130,8 +170,17 @@
       });
     };
 
-    // 呼叫總機：檢查身分 (升級版：會顯示真實錯誤訊息)
+    // 優先讀取手機快取，有資料就直接秒開畫面
     function checkUserExist() {
+      const cached = getCachedAlc28User(currentUserId);
+      if (cached && cached.dept && cached.name) {
+        currentDept = cached.dept;
+        currentRealName = cached.name;
+        document.getElementById('loading').classList.add('hidden');
+        showMainUI();
+        return;
+      }
+
       fetch(APPS_SCRIPT_URL, {
         method: 'POST',
         body: JSON.stringify({ action: 'checkUser', uid: currentUserId })
@@ -140,16 +189,14 @@
       .then(data => {
         document.getElementById('loading').classList.add('hidden');
         if (data.status === 'success' && data.user) {
-          // 成功找到人，進入主畫面
           currentDept = data.user.dept;
           currentRealName = data.user.name;
+          setCachedAlc28User(currentUserId, currentDept, currentRealName);
           showMainUI();
         } else if (data.status === 'error') {
-          // 🚨 抓到兇手！如果 GAS 報錯，直接把錯誤原因彈出來！
           Swal.fire({ icon: 'error', title: '總機發生錯誤', text: data.message, confirmButtonText: '我知道了' });
           document.getElementById('registerUI').classList.remove('hidden');
         } else {
-          // 真的查無此人
           document.getElementById('registerUI').classList.remove('hidden');
         }
       })
@@ -158,7 +205,6 @@
       });
     }
 
-    // 呼叫總機：註冊綁定 (參數已對齊總表的 action: 'registerUser')
     function submitRegister() {
       const deptInput = document.getElementById('regDeptInput').value;
       const nameInput = document.getElementById('regNameInput').value.trim();
@@ -179,6 +225,7 @@
       .then(res => res.json())
       .then(data => {
         if(data.status === 'success') {
+          setCachedAlc28User(currentUserId, deptInput, nameInput);
           Swal.fire({
             icon: 'success',
             title: '✅ 綁定成功',
@@ -210,7 +257,6 @@
     function submitPass() {
       const btn = document.getElementById('btnPass');
       btn.innerText = '⏳ 資料送出中，請稍後...';
-      // 將字串傳入 resultValue
       sendDataToGAS('數值為 0.00 mg/L (合格)', '');
     }
 
@@ -237,7 +283,6 @@
       sendDataToGAS(`含有酒精反應 (異常)`, `數值：${numValue} mg/L`);
     }
 
-    // 呼叫總機：送出紀錄 (參數已對齊總表的 action: 'submitRecord')
     function sendDataToGAS(resultValue, noteValue) {
       const buttons = document.querySelectorAll('button');
       buttons.forEach(btn => btn.disabled = true);
@@ -246,8 +291,8 @@
         action: 'submitRecord',
         dept: currentDept,
         name: currentRealName,
-        alcoholValue: resultValue, // 寫入酒測紀錄 D 欄
-        remarks: noteValue         // 寫入酒測紀錄 E 欄
+        alcoholValue: resultValue,
+        remarks: noteValue
       };
 
       fetch(APPS_SCRIPT_URL, {
